@@ -1,0 +1,68 @@
+:root {
+  /* Premium Finance Palette 2026 */
+  /* Primary - Deep Ocean / Trust */
+  --primary-hue: 220;
+  --primary-sat: 90%;
+  --primary-light: 56%;
+  --color-primary: hsl(var(--primary-hue), var(--primary-sat), var(--primary-light));
+  
+  /* Secondary - Vibrant Accent (Teal/Mint) */
+  --secondary-hue: 160;
+  --secondary-sat: 84%;
+  --secondary-light: 39%;
+  --color-secondary: hsl(var(--secondary-hue), var(--secondary-sat), var(--secondary-light));
+
+  /* Success/Trend Up */
+  --success-hue: 142;
+  --color-success: hsl(var(--success-hue), 76%, 45%);
+  
+  /* Danger/Expense */
+  --danger-hue: 340;
+  --color-danger: hsl(var(--danger-hue), 82%, 52%);
+
+  /* Warning/Pending */
+  --warning-hue: 35;
+  --color-warning: hsl(var(--warning-hue), 90%, 60%);
+
+  /* Surface & Backgrounds */
+  --bg-body-hue: 220;
+  --bg-body: hsl(var(--bg-body-hue), 30%, 98%);
+  --bg-surface: #ffffff;
+  --bg-sidebar: hsl(var(--bg-body-hue), 25%, 15%);
+
+  /* Text */
+  --text-main: hsl(220, 20%, 15%);
+  --text-muted: hsl(220, 10%, 45%);
+  --text-on-dark: #ffffff;
+
+  /* Glassmorphism Tokens */
+  --glass-bg: rgba(255, 255, 255, 0.7);
+  --glass-border: rgba(255, 255, 255, 0.5);
+  --glass-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.07);
+  --blur-amt: 12px;
+
+  /* Spacing & Radius */
+  --radius-sm: 8px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-full: 9999px;
+  --space-unit: 8px;
+
+  /* Shadows */
+  --shadow-sm: 0 2px 4px rgba(0,0,0,0.02);
+  --shadow-md: 0 4px 12px rgba(0,0,0,0.05);
+  --shadow-lg: 0 12px 24px -6px rgba(0,0,0,0.08);
+
+  /* Layout */
+  --sidebar-width: 260px;
+  --header-height: 72px;
+}
+
+[data-theme='dark'] {
+  --bg-body: hsl(222, 47%, 11%);
+  --bg-surface: hsl(217, 33%, 17%);
+  --text-main: hsl(210, 40%, 98%);
+  --text-muted: hsl(217, 20%, 65%);
+  --glass-bg: rgba(17, 25, 40, 0.75);
+  --glass-border: rgba(255, 255, 255, 0.125);
+}
