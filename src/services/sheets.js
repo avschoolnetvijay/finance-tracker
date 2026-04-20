@@ -5,17 +5,52 @@ import { parseSheetDate, toISODate } from '../utils/dateUtils';
 const SPREADSHEET_ID = import.meta.env.VITE_SPREADSHEET_ID;
 const BASE_URL = `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}`;
 
+const CLAIMS_SHEET_KEY = 'active_claims_sheet';
+const CLAIMS_SHEETS = {
+    DEFAULT: 'Claims',
+    VIJAY: 'Claims_Vijay'
+};
+
+// Read initial state from localStorage
+const getStoredClaimsSheet = () => {
+    const stored = localStorage.getItem(CLAIMS_SHEET_KEY);
+    return stored === CLAIMS_SHEETS.VIJAY ? CLAIMS_SHEETS.VIJAY : CLAIMS_SHEETS.DEFAULT;
+};
+
 const SHEETS = {
     RECEIVED: 'Advances_Received',
     DISTRIBUTED: 'Advances_Distributed',
-    CLAIMS: 'Claims',
+    CLAIMS: getStoredClaimsSheet(),
     MEMBERS: 'Team_Members'
+};
+
+// UUID column positions (0-indexed) for each sheet type
+const UUID_COLUMNS = {
+    RECEIVED: 4,      // Column E (Date, Amount, Mode, Source, UUID)
+    DISTRIBUTED: 5,   // Column F (Date, Member, Amount, Purpose, Mode, UUID)
+    CLAIMS: 7,        // Column H (Date, Member, Amount, Details, Bill, Status, SubmittedDate, UUID)
+    MEMBERS: 1         // Column B (Name, UUID)
 };
 
 class GoogleSheetsService {
     constructor() {
         this.useMock = false; // Set to false for production
         this.isInitialized = false;
+        this.sheetIds = null;
+    }
+
+    // --- UUID Generation ---
+    _generateUUID() {
+        // Use crypto.randomUUID if available, otherwise fallback
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return crypto.randomUUID();
+        }
+        // Fallback for older browsers
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+            const r = Math.random() * 16 | 0;
+            const v = c === 'x' ? r : (r & 0x3 | 0x8);
+            return v.toString(16);
+        });
     }
 
     // Helper: get current access token
@@ -78,6 +113,29 @@ class GoogleSheetsService {
         }
     }
 
+    // Helper to append multiple rows
+    async appendRows(range, arrayOfRows) {
+        if (this.useMock) return;
+
+        const accessToken = this._getAccessToken();
+        if (!accessToken) {
+            throw new Error("You must be signed in to save data.");
+        }
+
+        const encodedRange = encodeURIComponent(range);
+        const url = `${BASE_URL}/values/${encodedRange}:append?valueInputOption=USER_ENTERED`;
+
+        try {
+            await this._request(url, {
+                method: 'POST',
+                body: JSON.stringify({ values: arrayOfRows }),
+            });
+        } catch (error) {
+            console.error("Error appending multiple rows:", error);
+            throw error;
+        }
+    }
+
     // Helper to get values
     async getValues(range) {
         if (this.useMock) return [];
@@ -101,6 +159,59 @@ class GoogleSheetsService {
         }
     }
 
+    // --- Find Row By UUID ---
+    // Searches a sheet for a row with matching UUID at the specified column index
+    // Returns the 1-based row number (including header), or null if not found
+    async _findRowByUUID(sheetName, uuid, uuidColIndex) {
+        if (!uuid) return null;
+
+        const rows = await this.getValues(`${sheetName}!A2:Z`);
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (row[uuidColIndex] === uuid) {
+                return i + 2; // +2: skip header (row 1) and convert 0-index to 1-index
+            }
+        }
+        return null;
+    }
+
+    // --- Update a specific cell range by row number ---
+    async _updateRow(range, values) {
+        const accessToken = this._getAccessToken();
+        if (!accessToken) throw new Error("You must be signed in to update data.");
+
+        const encodedRange = encodeURIComponent(range);
+        const url = `${BASE_URL}/values/${encodedRange}?valueInputOption=USER_ENTERED`;
+
+        await this._request(url, {
+            method: 'PUT',
+            body: JSON.stringify({ values: [values] }),
+        });
+    }
+
+    // --- Delete a row by row index ---
+    async _deleteRow(sheetName, rowIndex) {
+        const sheetId = await this._getSheetId(sheetName);
+        if (sheetId === undefined) throw new Error(`Could not find ${sheetName} sheet.`);
+
+        const url = `${BASE_URL}:batchUpdate`;
+        await this._request(url, {
+            method: 'POST',
+            body: JSON.stringify({
+                requests: [{
+                    deleteDimension: {
+                        range: {
+                            sheetId: sheetId,
+                            dimension: 'ROWS',
+                            startIndex: rowIndex,
+                            endIndex: rowIndex + 1
+                        }
+                    }
+                }]
+            }),
+        });
+    }
+
     // --- Advances Received ---
     async getAdvancesReceived() {
         if (this.useMock) return Promise.resolve(MOCK_DATA.advancesReceived);
@@ -108,22 +219,24 @@ class GoogleSheetsService {
         // Skip header row
         const rows = await this.getValues(`${SHEETS.RECEIVED}!A2:Z`);
         return rows.map((row, index) => ({
-            id: index,
-            date: toISODate(parseSheetDate(row[0])) || row[0], // Normalize to YYYY-MM-DD
+            id: row[UUID_COLUMNS.RECEIVED] || `idx_${index}`, // Use UUID if exists, else fallback
+            _rowIndex: index, // Keep row index as backup
+            date: toISODate(parseSheetDate(row[0])) || row[0],
             amount: row[1] || '',
             mode: row[2] || '',
-            source: row[3] || '' // New Column: Received From
+            source: row[3] || ''
         }));
     }
 
     async addAdvanceReceived(data) {
         if (this.useMock) return Promise.resolve(data);
-        // Ensure strictly 4 columns [Date, Amount, Mode, Source]
+        const uuid = this._generateUUID();
         const row = [
             data.date || '',
             data.amount || '',
             data.mode || '',
-            data.source || '' // New Field
+            data.source || '',
+            uuid
         ];
         await this.appendRow(`${SHEETS.RECEIVED}!A:A`, row);
     }
@@ -134,24 +247,26 @@ class GoogleSheetsService {
 
         const rows = await this.getValues(`${SHEETS.DISTRIBUTED}!A2:Z`);
         return rows.map((row, index) => ({
-            id: index,
+            id: row[UUID_COLUMNS.DISTRIBUTED] || `idx_${index}`,
+            _rowIndex: index,
             date: toISODate(parseSheetDate(row[0])) || row[0],
             member: row[1] || '',
             amount: row[2] || '',
             purpose: row[3] || '',
-            mode: row[4] || '' // New Column
+            mode: row[4] || ''
         }));
     }
 
     async addAdvanceDistributed(data) {
         if (this.useMock) return;
-        // [Date, Member, Amount, Purpose, Mode]
+        const uuid = this._generateUUID();
         const row = [
             data.date || '',
             data.member || '',
             data.amount || '',
             data.purpose || '',
-            data.mode || '' // New Field
+            data.mode || '',
+            uuid
         ];
         await this.appendRow(`${SHEETS.DISTRIBUTED}!A:A`, row);
     }
@@ -162,30 +277,53 @@ class GoogleSheetsService {
 
         const rows = await this.getValues(`${SHEETS.CLAIMS}!A2:Z`);
         return rows.map((row, index) => ({
-            id: index,
+            id: row[UUID_COLUMNS.CLAIMS] || `idx_${index}`,
+            _rowIndex: index,
             date: toISODate(parseSheetDate(row[0])) || row[0],
             member: row[1] || '',
             amount: row[2] || '',
-            details: row[3] || '', // New Column
+            details: row[3] || '',
             billUrl: row[4] || '',
             submittedToPm: row[5] === 'TRUE',
-            submittedDate: toISODate(parseSheetDate(row[6])) || ''
+            submittedDate: toISODate(parseSheetDate(row[6])) || '',
+            projectName: row[8] || ''
         }));
     }
 
     async addClaim(data) {
         if (this.useMock) return;
-        // New Structure: [Date, Member, Amount, Details, Bill, Status, Date]
+        const uuid = this._generateUUID();
         const row = [
             data.date || '',
             data.member || '',
             data.amount || '',
-            data.details || '', // New
+            data.details || '',
             data.billUrl || '',
             data.submittedToPm ? 'TRUE' : 'FALSE',
-            data.submittedDate || ''
+            data.submittedDate || '',
+            uuid,
+            data.projectName || ''
         ];
         await this.appendRow(`${SHEETS.CLAIMS}!A:A`, row);
+    }
+
+    async addClaims(dataArray) {
+        if (this.useMock) return;
+        const rows = dataArray.map(data => {
+            const uuid = this._generateUUID();
+            return [
+                data.date || '',
+                data.member || '',
+                data.amount || '',
+                data.details || '',
+                data.billUrl || '',
+                data.submittedToPm ? 'TRUE' : 'FALSE',
+                data.submittedDate || '',
+                uuid,
+                data.projectName || ''
+            ];
+        });
+        await this.appendRows(`${SHEETS.CLAIMS}!A:A`, rows);
     }
 
     // --- Team Members ---
@@ -201,7 +339,8 @@ class GoogleSheetsService {
             if (name && !uniqueNames.has(name)) {
                 uniqueNames.add(name);
                 members.push({
-                    id: index,
+                    id: row[UUID_COLUMNS.MEMBERS] || `idx_${index}`,
+                    _rowIndex: index,
                     name: name
                 });
             }
@@ -212,27 +351,30 @@ class GoogleSheetsService {
 
     async addTeamMember(name) {
         if (this.useMock) return;
-        await this.appendRow(`${SHEETS.MEMBERS}!A:A`, [name || '']);
+        const uuid = this._generateUUID();
+        await this.appendRow(`${SHEETS.MEMBERS}!A:A`, [name || '', uuid]);
     }
 
-    // --- Update Operations ---
+    // --- Update Operations (UUID-aware) ---
     async updateClaimStatus(id, submittedDate) {
         if (this.useMock) return;
 
-        const rowNumber = id + 2;
+        let rowNumber;
+
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            // UUID-based lookup
+            rowNumber = await this._findRowByUUID(SHEETS.CLAIMS, id, UUID_COLUMNS.CLAIMS);
+        }
+
+        if (!rowNumber) {
+            // Fallback: extract index from 'idx_N' or use as number
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2;
+        }
+
         const range = `${SHEETS.CLAIMS}!F${rowNumber}:G${rowNumber}`;
-
-        const accessToken = this._getAccessToken();
-        if (!accessToken) throw new Error("You must be signed in to update data.");
-
-        const encodedRange = encodeURIComponent(range);
-        const url = `${BASE_URL}/values/${encodedRange}?valueInputOption=USER_ENTERED`;
-
         try {
-            await this._request(url, {
-                method: 'PUT',
-                body: JSON.stringify({ values: [['TRUE', submittedDate]] }),
-            });
+            await this._updateRow(range, ['TRUE', submittedDate]);
         } catch (error) {
             console.error("Error updating claim:", error);
             throw new Error("Failed to update claim status.");
@@ -242,11 +384,16 @@ class GoogleSheetsService {
     async updateAdvanceReceived(id, data) {
         if (this.useMock) return;
 
-        const rowNumber = id + 2;
-        const range = `${SHEETS.RECEIVED}!A${rowNumber}:D${rowNumber}`;
+        let rowNumber;
 
-        const accessToken = this._getAccessToken();
-        if (!accessToken) throw new Error("You must be signed in to update data.");
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            rowNumber = await this._findRowByUUID(SHEETS.RECEIVED, id, UUID_COLUMNS.RECEIVED);
+        }
+
+        if (!rowNumber) {
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2;
+        }
 
         const row = [
             data.date || '',
@@ -255,21 +402,46 @@ class GoogleSheetsService {
             data.source || ''
         ];
 
-        const encodedRange = encodeURIComponent(range);
-        const url = `${BASE_URL}/values/${encodedRange}?valueInputOption=USER_ENTERED`;
-
+        const range = `${SHEETS.RECEIVED}!A${rowNumber}:D${rowNumber}`;
         try {
-            await this._request(url, {
-                method: 'PUT',
-                body: JSON.stringify({ values: [row] }),
-            });
+            await this._updateRow(range, row);
         } catch (error) {
             console.error("Error updating advance:", error);
             throw new Error("Failed to update advance.");
         }
     }
 
-    // --- Delete Operations ---
+    async updateAdvanceDistributed(id, data) {
+        if (this.useMock) return;
+
+        let rowNumber;
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED, id, UUID_COLUMNS.DISTRIBUTED);
+        }
+
+        if (!rowNumber) {
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2;
+        }
+
+        const row = [
+            data.date || '',
+            data.member || '',
+            data.amount || '',
+            data.purpose || '',
+            data.mode || ''
+        ];
+
+        const range = `${SHEETS.DISTRIBUTED}!A${rowNumber}:E${rowNumber}`;
+        try {
+            await this._updateRow(range, row);
+        } catch (error) {
+            console.error("Error updating distributed advance:", error);
+            throw new Error("Failed to update distributed advance.");
+        }
+    }
+
+    // --- Delete Operations (UUID-aware) ---
     async _getSheetId(sheetName) {
         if (this.sheetIds && this.sheetIds[sheetName] !== undefined) return this.sheetIds[sheetName];
 
@@ -284,53 +456,102 @@ class GoogleSheetsService {
 
     async deleteClaim(id) {
         if (this.useMock) return;
-        const sheetId = await this._getSheetId(SHEETS.CLAIMS);
-        if (sheetId === undefined) throw new Error("Could not find Claims sheet.");
 
-        const rowIndex = id + 1;
+        let rowNumber;
 
-        const url = `${BASE_URL}:batchUpdate`;
-        await this._request(url, {
-            method: 'POST',
-            body: JSON.stringify({
-                requests: [{
-                    deleteDimension: {
-                        range: {
-                            sheetId: sheetId,
-                            dimension: 'ROWS',
-                            startIndex: rowIndex,
-                            endIndex: rowIndex + 1
-                        }
-                    }
-                }]
-            }),
-        });
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            rowNumber = await this._findRowByUUID(SHEETS.CLAIMS, id, UUID_COLUMNS.CLAIMS);
+        }
+
+        if (!rowNumber) {
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2; // +2 for header + 0-index
+        }
+
+        const rowIndex = rowNumber - 1; // batchUpdate uses 0-based index
+        await this._deleteRow(SHEETS.CLAIMS, rowIndex);
     }
 
     async deleteAdvanceReceived(id) {
         if (this.useMock) return;
-        const sheetId = await this._getSheetId(SHEETS.RECEIVED);
-        if (sheetId === undefined) throw new Error("Could not find Advances Received sheet.");
 
-        const rowIndex = id + 1;
+        let rowNumber;
 
-        const url = `${BASE_URL}:batchUpdate`;
-        await this._request(url, {
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            rowNumber = await this._findRowByUUID(SHEETS.RECEIVED, id, UUID_COLUMNS.RECEIVED);
+        }
+
+        if (!rowNumber) {
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2;
+        }
+
+        const rowIndex = rowNumber - 1;
+        await this._deleteRow(SHEETS.RECEIVED, rowIndex);
+    }
+
+    async deleteAdvanceDistributed(id) {
+        if (this.useMock) return;
+
+        let rowNumber;
+        if (typeof id === 'string' && !id.startsWith('idx_')) {
+            rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED, id, UUID_COLUMNS.DISTRIBUTED);
+        }
+
+        if (!rowNumber) {
+            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
+            rowNumber = idx + 2;
+        }
+
+        const rowIndex = rowNumber - 1;
+        await this._deleteRow(SHEETS.DISTRIBUTED, rowIndex);
+    }
+
+    // --- Claims Sheet Toggle ---
+    setClaimsSheet(sheetName) {
+        SHEETS.CLAIMS = sheetName;
+        localStorage.setItem(CLAIMS_SHEET_KEY, sheetName);
+        this.sheetIds = null; // Clear cached sheet IDs
+        window.dispatchEvent(new Event('claims_sheet_change'));
+    }
+
+    getActiveClaimsSheet() {
+        return SHEETS.CLAIMS;
+    }
+
+    // --- Google Drive Backup ---
+    async createBackup() {
+        if (this.useMock) throw new Error("Cannot backup in mock mode.");
+
+        const accessToken = this._getAccessToken();
+        if (!accessToken) {
+            throw new Error("You must be signed in to create a backup.");
+        }
+
+        const dateStamp = new Date().toISOString().split('T')[0];
+        const backupName = `Finance_Tracker_Backup_${dateStamp}`;
+        const url = `https://www.googleapis.com/drive/v3/files/${SPREADSHEET_ID}/copy`;
+
+        const response = await fetch(url, {
             method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
             body: JSON.stringify({
-                requests: [{
-                    deleteDimension: {
-                        range: {
-                            sheetId: sheetId,
-                            dimension: 'ROWS',
-                            startIndex: rowIndex,
-                            endIndex: rowIndex + 1
-                        }
-                    }
-                }]
-            }),
+                name: backupName
+            })
         });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            console.error('Drive API Error:', response.status, errorData);
+            throw new Error(errorData?.error?.message || `Backup failed with status ${response.status}`);
+        }
+
+        return response.json();
     }
 }
 
+export { CLAIMS_SHEETS };
 export const sheetsService = new GoogleSheetsService();

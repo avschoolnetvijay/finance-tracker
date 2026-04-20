@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+ <Worksheet ss:Name="ClaimsTemplate">
+  <Table>
+   <Row>
+    <Cell><Data ss:Type="String">Date (YYYY-MM-DD)</Data></Cell>
+    <Cell><Data ss:Type="String">Member Name</Data></Cell>
+    <Cell><Data ss:Type="String">Amount</Data></Cell>
+    <Cell><Data ss:Type="String">Details/Purpose</Data></Cell>
+    <Cell><Data ss:Type="String">Bill URL</Data></Cell>
+    <Cell><Data ss:Type="String">Submitted to PM (Yes/No)</Data></Cell>
+    <Cell><Data ss:Type="String">Submitted Date</Data></Cell>
+   </Row>
+  </Table>
+  <x:WorksheetOptions/>
+  <x:DataValidation>
+   <x:Range>R2C2:R100C2</x:Range>
+   <x:Type>List</x:Type>
+   <x:CellRangeList />
+   <x:Value>&quot;Akhil,Pawan,John&quot;</x:Value>
+  </x:DataValidation>
+  <x:DataValidation>
+   <x:Range>R2C6:R100C6</x:Range>
+   <x:Type>List</x:Type>
+   <x:CellRangeList />
+   <x:Value>&quot;Yes,No&quot;</x:Value>
+  </x:DataValidation>
+ </Worksheet>
+</Workbook>

@@ -29,6 +29,8 @@ const Reports = () => {
 
     useEffect(() => {
         loadData();
+        window.addEventListener('claims_sheet_change', loadData);
+        return () => window.removeEventListener('claims_sheet_change', loadData);
     }, []);
 
     const loadData = async () => {
@@ -83,10 +85,11 @@ const Reports = () => {
             }));
         } else if (type === 'claims') {
             fileName = 'Claims_Register';
-            headers = ['Date', 'Member', 'Amount', 'Details', 'Status'];
+            headers = ['Date', 'Member', 'Project', 'Amount', 'Details', 'Status'];
             exportData = allData.claims.map(item => ({
                 Date: formatDate(item.date),
                 Member: item.member,
+                Project: item.projectName || '-',
                 Amount: `₹ ${item.amount}`,
                 Details: item.details,
                 Status: item.submittedToPm ? 'Settled' : 'Pending'
@@ -224,6 +227,7 @@ const Reports = () => {
         const claimsData = filterByDate(allData.claims).map(item => ({
             Date: formatDate(item.date),
             Member: item.member,
+            Project: item.projectName || '-',
             Amount: parseAmount(item.amount),
             Details: item.details,
             Status: item.submittedToPm ? 'Settled' : 'Pending'
@@ -279,6 +283,7 @@ const Reports = () => {
         const wsClaims = XLSX.utils.json_to_sheet(memberData.claims.map(item => ({
             Date: formatDate(item.date),
             Amount: parseAmount(item.amount),
+            Project: item.projectName || '-',
             Details: item.details
         })));
         styleSheet(wsClaims);
@@ -416,6 +421,8 @@ const Reports = () => {
         window.print();
     };
 
+
+
     const openDetails = (type) => {
         if (type === 'received') {
             setModalConfig({
@@ -446,6 +453,7 @@ const Reports = () => {
                 columns: [
                     { header: 'Date', accessor: 'date', render: (row) => formatDate(row.date) },
                     { header: 'Member', accessor: 'member' },
+                    { header: 'Project', accessor: 'projectName', render: (row) => row.projectName || '-' },
                     { header: 'Amount', accessor: 'amount', render: (row) => `₹ ${row.amount}` },
                     { header: 'Details', accessor: 'details' }
                 ]
@@ -542,6 +550,8 @@ const Reports = () => {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '24px' }}>
+
+
                 {/* Master Export */}
                 <div className="glass-card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', textAlign: 'center', border: '2px solid var(--color-primary)', backgroundColor: 'rgba(37, 99, 235, 0.05)' }}>
                     <div style={{ padding: '16px', backgroundColor: 'var(--color-primary)', borderRadius: '50%' }}>

@@ -2,7 +2,7 @@ import { gapi } from 'gapi-script';
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 const API_KEY = import.meta.env.VITE_GOOGLE_API_KEY;
-const SCOPES = 'https://www.googleapis.com/auth/spreadsheets';
+const SCOPES = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive';
 
 let tokenClient;
 let savedAccessToken = null;
@@ -96,6 +96,12 @@ export const signIn = (callback) => {
     }
     savedAccessToken = resp.access_token;
     gapi.client.setToken(resp);
+
+    // Setup 55-minute session warning timer
+    // Token lasts exactly 3600 seconds (60 mins)
+    setTimeout(() => {
+        window.dispatchEvent(new Event('session_expiring'));
+    }, 55 * 60 * 1000);
 
     // Now that we have a token, load the Sheets API
     await ensureSheetsLoaded();

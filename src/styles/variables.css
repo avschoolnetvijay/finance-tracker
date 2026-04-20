@@ -56,6 +56,9 @@
   /* Layout */
   --sidebar-width: 260px;
   --header-height: 72px;
+
+  /* Mobile Breakpoints (for reference in JS) */
+  --mobile-breakpoint: 768px;
 }
 
 [data-theme='dark'] {
@@ -65,4 +68,12 @@
   --text-muted: hsl(217, 20%, 65%);
   --glass-bg: rgba(17, 25, 40, 0.75);
   --glass-border: rgba(255, 255, 255, 0.125);
+}
+
+/* Mobile Layout Overrides */
+@media (max-width: 768px) {
+  :root {
+    --sidebar-width: 0px;
+    --header-height: 60px;
+  }
 }

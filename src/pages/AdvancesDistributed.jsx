@@ -5,13 +5,16 @@ import Table from '../components/ui/Table';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { Input, Select } from '../components/ui/Input';
-import { Plus } from 'lucide-react';
+import { Plus, Edit, Trash } from 'lucide-react';
+import { toISODate } from '../utils/dateUtils';
 
 const AdvancesDistributed = () => {
     const [data, setData] = useState([]);
     const [members, setMembers] = useState([]);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [editingId, setEditingId] = useState(null);
+    const [itemToDelete, setItemToDelete] = useState(null);
 
     // Form State
     const [formData, setFormData] = useState({
@@ -50,8 +53,14 @@ const AdvancesDistributed = () => {
 
         setLoading(true);
         try {
-            await sheetsService.addAdvanceDistributed(finalData);
+            if (editingId !== null) {
+                await sheetsService.updateAdvanceDistributed(editingId, finalData);
+            } else {
+                await sheetsService.addAdvanceDistributed(finalData);
+            }
+            
             setIsModalOpen(false);
+            setEditingId(null);
             setFormData({
                 date: new Date().toISOString().split('T')[0],
                 member: members[0]?.name || '',
@@ -68,15 +77,67 @@ const AdvancesDistributed = () => {
         }
     };
 
-    // Helper: Format Date - DEPRECATED for util
-    // const formatDate = ...
+    const handleEdit = (row) => {
+        const isCustomMode = !['AC Pay', 'PhonePe', 'Google Pay', 'Cred', 'Cash', 'Super Money'].includes(row.mode);
+        
+        setEditingId(row.id);
+        setFormData({
+            date: toISODate(new Date(row.date)),
+            member: row.member,
+            amount: row.amount,
+            purpose: row.purpose,
+            mode: isCustomMode ? 'Other' : row.mode,
+            customMode: isCustomMode ? row.mode : ''
+        });
+        setIsModalOpen(true);
+    };
+
+    const handleDelete = (row) => {
+        setItemToDelete(row);
+    };
+
+    const executeDelete = async () => {
+        if (!itemToDelete) return;
+        setLoading(true);
+        try {
+            await sheetsService.deleteAdvanceDistributed(itemToDelete.id);
+            setItemToDelete(null);
+            loadData();
+        } catch (error) {
+            alert(error.message);
+        } finally {
+            setLoading(false);
+        }
+    };
 
     const columns = [
         { header: 'Date', accessor: 'date', render: (row) => toDisplayDate(row.date) },
         { header: 'Team Member', accessor: 'member', render: (row) => <span style={{ fontWeight: '500' }}>{row.member}</span> },
         { header: 'Amount', accessor: 'amount', render: (row) => `₹ ${row.amount}` },
         { header: 'Purpose', accessor: 'purpose' },
-        { header: 'Mode', accessor: 'mode' }
+        { header: 'Mode', accessor: 'mode' },
+        {
+            header: 'Action', accessor: 'id', render: (row) => (
+                <div style={{ display: 'flex', gap: '8px' }}>
+                    <Button
+                        variant="ghost"
+                        style={{ padding: '4px', height: '24px', color: 'var(--color-primary)' }}
+                        onClick={() => handleEdit(row)}
+                        title="Edit"
+                    >
+                        <Edit size={16} />
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        style={{ padding: '4px', height: '24px', color: 'var(--color-danger)' }}
+                        onClick={() => handleDelete(row)}
+                        title="Delete"
+                    >
+                        <Trash size={16} />
+                    </Button>
+                </div>
+            )
+        }
     ];
 
     return (
@@ -86,12 +147,23 @@ const AdvancesDistributed = () => {
                     <h3 style={{ fontSize: '24px', fontWeight: '700' }}>Advances Distributed</h3>
                     <p style={{ color: 'var(--text-muted)' }}>Track funds given to team members</p>
                 </div>
-                <Button onClick={() => setIsModalOpen(true)} icon={Plus}>Distribute Advance</Button>
+                <Button onClick={() => {
+                    setEditingId(null);
+                    setFormData({
+                        date: new Date().toISOString().split('T')[0],
+                        member: members[0]?.name || '',
+                        amount: '',
+                        purpose: '',
+                        mode: 'AC Pay',
+                        customMode: ''
+                    });
+                    setIsModalOpen(true);
+                }} icon={Plus}>Distribute Advance</Button>
             </div>
 
             <Table data={data} columns={columns} filterField="member" placeholder="No distributions recorded yet." />
 
-            <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Distribute Advance">
+            <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={editingId ? "Edit Distributed Advance" : "Distribute Advance"}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <Input
                         label="Date Distributed"
@@ -129,6 +201,7 @@ const AdvancesDistributed = () => {
                             { value: 'Google Pay', label: 'Google Pay' },
                             { value: 'Cred', label: 'Cred' },
                             { value: 'Cash', label: 'Cash' },
+                            { value: 'Super Money', label: 'Super Money' },
                             { value: 'Other', label: 'Other (Type Mode)' }
                         ]}
                     />
@@ -142,7 +215,27 @@ const AdvancesDistributed = () => {
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
                         <Button variant="secondary" onClick={() => setIsModalOpen(false)}>Cancel</Button>
-                        <Button onClick={handleSubmit}>{loading ? 'Saving...' : 'Save Record'}</Button>
+                        <Button onClick={handleSubmit}>{loading ? 'Saving...' : (editingId ? 'Update Record' : 'Save Record')}</Button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Confirm Delete Modal */}
+            <Modal isOpen={!!itemToDelete} onClose={() => setItemToDelete(null)} title="Confirm Deletion">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <p style={{ color: 'var(--text-main)' }}>
+                        Are you sure you want to delete this record? <br/>
+                        <span style={{ fontWeight: '500' }}>Amount: ₹{itemToDelete?.amount} | Member: {itemToDelete?.member}</span>
+                    </p>
+                    <p style={{ fontSize: '12px', color: 'var(--color-danger)' }}>This action cannot be undone.</p>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+                        <Button variant="secondary" onClick={() => setItemToDelete(null)}>No</Button>
+                        <Button 
+                            onClick={executeDelete} 
+                            style={{ backgroundColor: 'var(--color-danger)', color: 'white', border: 'none' }}
+                        >
+                            {loading ? 'Deleting...' : 'Yes, Delete'}
+                        </Button>
                     </div>
                 </div>
             </Modal>

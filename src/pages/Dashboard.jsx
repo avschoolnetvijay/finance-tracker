@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { sheetsService } from '../services/sheets';
 import FinanceChart from '../components/charts/FinanceChart';
 import ClaimsChart from '../components/charts/ClaimsChart';
+import CashFlowChart from '../components/charts/CashFlowChart';
 import { Wallet, AlertCircle, Calendar, Download, ChevronRight, X, ChevronDown, ChevronUp, ArrowUpRight, ArrowDownLeft } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
@@ -20,6 +21,7 @@ const Dashboard = () => {
         pendingFromField: 0
     });
     const [chartData, setChartData] = useState([]);
+    const [cashFlowData, setCashFlowData] = useState([]);
     const [recentActivity, setRecentActivity] = useState([]);
 
     // Raw Data for Details
@@ -203,6 +205,31 @@ const Dashboard = () => {
                     { name: 'Total', received: totalReceived, distributed: totalDistributed }
                 ]);
 
+                // Cash Flow Analysis - Monthly Aggregation
+                const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                const monthlyData = {};
+                const addToMonth = (dateStr, amount, key) => {
+                    if (!dateStr) return;
+                    const d = new Date(dateStr);
+                    if (isNaN(d.getTime())) return;
+                    const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                    if (!monthlyData[monthKey]) monthlyData[monthKey] = { month: monthNames[d.getMonth()] + ' ' + d.getFullYear(), received: 0, distributed: 0, settled: 0, sortKey: monthKey };
+                    monthlyData[monthKey][key] += parseAmount(amount);
+                };
+                received.forEach(r => addToMonth(r.date, r.amount, 'received'));
+                distributed.forEach(d => addToMonth(d.date, d.amount, 'distributed'));
+                claims.filter(c => c.submittedToPm).forEach(c => addToMonth(c.submittedDate || c.date, c.amount, 'settled'));
+                const sortedMonths = Object.values(monthlyData).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+                // Cumulative totals
+                let cumRec = 0, cumDist = 0, cumSettled = 0;
+                const cumulativeData = sortedMonths.map(m => {
+                    cumRec += m.received;
+                    cumDist += m.distributed;
+                    cumSettled += m.settled;
+                    return { month: m.month, received: cumRec, distributed: cumDist, settled: cumSettled };
+                });
+                setCashFlowData(cumulativeData);
+
             } catch (error) {
                 console.error("Dashboard fetch error:", error);
             }
@@ -210,9 +237,13 @@ const Dashboard = () => {
 
         fetchData();
 
-        // Listen for Auth Changes
+        // Listen for Auth Changes and Claims Sheet Toggle
         window.addEventListener('auth_change', fetchData);
-        return () => window.removeEventListener('auth_change', fetchData);
+        window.addEventListener('claims_sheet_change', fetchData);
+        return () => {
+            window.removeEventListener('auth_change', fetchData);
+            window.removeEventListener('claims_sheet_change', fetchData);
+        };
     }, []);
 
     // Chart Data Processing
@@ -335,6 +366,39 @@ const Dashboard = () => {
         }, 100);
     };
 
+    // --- Pending From Field: Member-wise Summary ---
+    const getPendingFieldData = () => {
+        const memberData = {};
+        rawDistributed.forEach(d => {
+            const name = (d.member || '').trim();
+            const key = name.toLowerCase();
+            if (!key) return;
+            if (!memberData[key]) memberData[key] = { name, advance: 0, claims: 0 };
+            memberData[key].advance += parseAmount(d.amount);
+        });
+        rawClaims.forEach(c => {
+            const name = (c.member || '').trim();
+            const key = name.toLowerCase();
+            if (!key) return;
+            if (!memberData[key]) memberData[key] = { name, advance: 0, claims: 0 };
+            memberData[key].claims += parseAmount(c.amount);
+        });
+        const allMembers = Object.values(memberData);
+        const pending = allMembers
+            .filter(m => m.advance > m.claims)
+            .map(m => ({ ...m, pending: m.advance - m.claims }))
+            .sort((a, b) => b.pending - a.pending);
+        const exceed = allMembers
+            .filter(m => m.claims > m.advance)
+            .map(m => ({ ...m, exceed: m.claims - m.advance }))
+            .sort((a, b) => b.exceed - a.exceed);
+        const totalPending = pending.reduce((s, m) => s + m.pending, 0);
+        const totalExceed = exceed.reduce((s, m) => s + m.exceed, 0);
+        return { pending, exceed, totalPending, totalExceed, grandTotal: totalPending - totalExceed };
+    };
+
+    const pendingFieldData = activeModal === 'pendingField' ? getPendingFieldData() : { pending: [], exceed: [], totalPending: 0, totalExceed: 0, grandTotal: 0 };
+
     // --- Dynamic Data Filtering ---
     const getFilteredLists = () => {
         let leftList = [];
@@ -346,13 +410,14 @@ const Dashboard = () => {
             leftList = rawReceived;
             rightList = rawClaims.filter(c => c.submittedToPm);
         } else if (activeModal === 'pendingField') {
-            labels = { title: 'Pending From Field - Breakdown', left: 'Advances Distributed', right: 'Total Claims Received' };
-            leftList = rawDistributed;
-            rightList = rawClaims; // All claims count against distributed
+            labels = { title: 'Pending From Field - Breakdown', left: '', right: '' };
+            // pendingField uses a separate summary view, leftList/rightList not used
+            leftList = [];
+            rightList = [];
         } else if (activeModal === 'claimsInHand') {
-            labels = { title: 'Claims In Hand - Breakdown', left: 'Total Claims', right: 'Submitted to PM' };
-            leftList = rawClaims;
-            rightList = rawClaims.filter(c => c.submittedToPm);
+            labels = { title: 'Claims In Hand - Breakdown', left: 'Claims Pending Submission', right: '' };
+            leftList = rawClaims.filter(c => !c.submittedToPm);
+            rightList = [];
         } else if (activeModal === 'advRequired') {
             labels = { title: 'Advance Required Analysis', left: 'Advances Received', right: 'Total Claims (Settled + In Hand)' };
             leftList = rawReceived;
@@ -391,7 +456,7 @@ const Dashboard = () => {
             [ // Title Row
                 { v: labels.left.toUpperCase(), s: { font: { bold: true, color: { rgb: "22C55E" } }, alignment: { horizontal: "center" } } },
                 null, null, null,
-                { v: labels.right.toUpperCase(), s: { font: { bold: true, color: { rgb: "F59E0B" } }, alignment: { horizontal: "center" } } },
+                { v: (labels.right || '').toUpperCase(), s: { font: { bold: true, color: { rgb: "F59E0B" } }, alignment: { horizontal: "center" } } },
                 null, null, null
             ],
             [ // Header Row
@@ -482,10 +547,10 @@ const Dashboard = () => {
 
     return (
         <div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '24px' }}>
+            <div className="dashboard-grid-mobile" style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '24px' }}>
                 {/* KPI: PM Balance (Clickable) */}
                 <div
-                    className="glass-card"
+                    className="glass-card kpi-card-mobile"
                     onClick={() => setActiveModal('pmBalance')}
                     style={{
                         gridColumn: 'span 3',
@@ -521,7 +586,7 @@ const Dashboard = () => {
 
                 {/* KPI: Pending Claims from Field (Clickable) */}
                 <div
-                    className="glass-card"
+                    className="glass-card kpi-card-mobile"
                     onClick={() => setActiveModal('pendingField')}
                     style={{
                         gridColumn: 'span 3',
@@ -552,7 +617,7 @@ const Dashboard = () => {
 
                 {/* KPI: Claims In Hand (Clickable) */}
                 <div
-                    className="glass-card"
+                    className="glass-card kpi-card-mobile"
                     onClick={() => setActiveModal('claimsInHand')}
                     style={{
                         gridColumn: 'span 3',
@@ -583,7 +648,7 @@ const Dashboard = () => {
 
                 {/* KPI: Advance Required (Zero Settlement) */}
                 <div
-                    className="glass-card"
+                    className="glass-card kpi-card-mobile"
                     onClick={() => setActiveModal('advRequired')}
                     style={{
                         gridColumn: 'span 3',
@@ -616,7 +681,7 @@ const Dashboard = () => {
                 </div>
 
                 {/* Chart: Cash Flow */}
-                <div className="glass-card" style={{ gridColumn: 'span 8', height: '400px', padding: '24px', display: 'flex', flexDirection: 'column' }}>
+                <div className="glass-card dashboard-span-full" style={{ gridColumn: 'span 8', height: '400px', padding: '24px', display: 'flex', flexDirection: 'column' }}>
                     <h4 style={{ marginBottom: '24px' }}>Advance Flow Overview</h4>
                     <div style={{ flex: 1 }}>
                         <FinanceChart data={[
@@ -627,14 +692,42 @@ const Dashboard = () => {
                     </div>
                 </div>
 
-                {/* Chart: Claims Breakdown */}
-                <div className="glass-card" style={{ gridColumn: 'span 4', height: '400px', padding: '24px', display: 'flex', flexDirection: 'column' }}>
-                    <h4 style={{ marginBottom: '24px' }}>Fund Utilization</h4>
+                {/* Last 10 Advances Distributed */}
+                <div className="glass-card dashboard-span-full" style={{ gridColumn: 'span 4', height: '400px', padding: '24px', display: 'flex', flexDirection: 'column' }}>
+                    <h4 style={{ marginBottom: '16px' }}>Last 10 Advances Distributed</h4>
+                    <div style={{ flex: 1, overflowY: 'auto' }}>
+                        <table style={{ width: '100%', fontSize: '12px', borderCollapse: 'collapse' }}>
+                            <thead>
+                                <tr style={{ borderBottom: '2px solid #eee' }}>
+                                    <th style={{ textAlign: 'left', padding: '8px 6px', fontWeight: '600', color: 'var(--text-muted)' }}>Date</th>
+                                    <th style={{ textAlign: 'left', padding: '8px 6px', fontWeight: '600', color: 'var(--text-muted)' }}>Member</th>
+                                    <th style={{ textAlign: 'right', padding: '8px 6px', fontWeight: '600', color: 'var(--text-muted)' }}>Amount</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {[...rawDistributed].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 10).map((item, idx) => (
+                                    <tr key={idx} style={{ borderBottom: '1px solid #f5f5f5' }}>
+                                        <td style={{ padding: '7px 6px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{toDisplayDate(item.date)}</td>
+                                        <td style={{ padding: '7px 6px', fontWeight: '500' }}>{item.member}</td>
+                                        <td style={{ padding: '7px 6px', textAlign: 'right', fontWeight: '600', color: 'var(--color-primary)' }}>{formatCurrency(parseAmount(item.amount))}</td>
+                                    </tr>
+                                ))}
+                                {rawDistributed.length === 0 && (
+                                    <tr><td colSpan={3} style={{ padding: '20px', textAlign: 'center', color: '#999' }}>No data</td></tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {/* Cash Flow Analysis */}
+                <div className="glass-card dashboard-span-full" style={{ gridColumn: 'span 12', height: '420px', padding: '24px', display: 'flex', flexDirection: 'column' }}>
+                    <div style={{ marginBottom: '8px' }}>
+                        <h4 style={{ marginBottom: '4px' }}>Cash Flow Analysis</h4>
+                        <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Cumulative: Adv Received vs Claims Settled vs Adv Distributed</p>
+                    </div>
                     <div style={{ flex: 1 }}>
-                        <ClaimsChart data={[
-                            { name: 'Claim Settled', value: metrics.claimsSubmitted },
-                            { name: 'Adv Rec', value: metrics.totalReceived }
-                        ]} />
+                        <CashFlowChart data={cashFlowData} />
                     </div>
                 </div>
 
@@ -913,97 +1006,252 @@ const Dashboard = () => {
                 isOpen={!!activeModal}
                 onClose={() => setActiveModal(null)}
                 title={labels.title}
-                maxWidth="900px" // Wider for better table fit
+                maxWidth="900px"
             >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
 
-                    {/* Filters & Actions */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', flexWrap: 'wrap', gap: '12px' }}>
-                        <div style={{ display: 'flex', gap: '12px' }}>
-                            <Input
-                                label="Start Date"
-                                type="date"
-                                value={dateRange.start}
-                                onChange={e => setDateRange({ ...dateRange, start: e.target.value })}
-                            />
-                            <Input
-                                label="End Date"
-                                type="date"
-                                value={dateRange.end}
-                                onChange={e => setDateRange({ ...dateRange, end: e.target.value })}
-                            />
-                        </div>
-                        <Button onClick={handleExport} icon={Download} variant="primary">Export to Excel</Button>
-                    </div>
+                    {/* Pending From Field: Member-wise Summary */}
+                    {activeModal === 'pendingField' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                            {/* Export Button */}
+                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                                <Button onClick={() => {
+                                    const wb = XLSX.utils.book_new();
+                                    const wsData = [
+                                        [
+                                            { v: 'PENDING FROM FIELD - BREAKDOWN', s: { font: { bold: true, sz: 14 }, alignment: { horizontal: 'center' } } },
+                                            null, null, null, null
+                                        ],
+                                        [],
+                                        [
+                                            { v: 'Member', s: { font: { bold: true }, border: { bottom: { style: 'thin' } } } },
+                                            { v: 'Advance Given', s: { font: { bold: true }, border: { bottom: { style: 'thin' } }, alignment: { horizontal: 'right' } } },
+                                            { v: 'Claims Received', s: { font: { bold: true }, border: { bottom: { style: 'thin' } }, alignment: { horizontal: 'right' } } },
+                                            { v: 'Pending', s: { font: { bold: true }, border: { bottom: { style: 'thin' } }, alignment: { horizontal: 'right' } } },
+                                            { v: 'Exceed Claim', s: { font: { bold: true }, border: { bottom: { style: 'thin' } }, alignment: { horizontal: 'right' } } }
+                                        ]
+                                    ];
+                                    pendingFieldData.pending.forEach(m => {
+                                        wsData.push([
+                                            { v: m.name },
+                                            { v: m.advance, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { color: { rgb: '2563EB' } } } },
+                                            { v: m.claims, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { color: { rgb: '22C55E' } } } },
+                                            { v: m.pending, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { bold: true, color: { rgb: 'EF4444' } } } },
+                                            null
+                                        ]);
+                                    });
+                                    pendingFieldData.exceed.forEach(m => {
+                                        wsData.push([
+                                            { v: m.name },
+                                            { v: m.advance, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { color: { rgb: '2563EB' } } } },
+                                            { v: m.claims, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { color: { rgb: '22C55E' } } } },
+                                            null,
+                                            { v: -m.exceed, t: 'n', s: { numFmt: '#,##0', alignment: { horizontal: 'right' }, font: { bold: true, color: { rgb: '7C3AED' } } } }
+                                        ]);
+                                    });
+                                    wsData.push([]);
+                                    wsData.push([
+                                        null, null, null,
+                                        { v: `Total Pending=${pendingFieldData.totalPending}`, s: { font: { bold: true, color: { rgb: 'EF4444' } } } },
+                                        { v: `Total Exceed Claim=${-pendingFieldData.totalExceed}`, s: { font: { bold: true, color: { rgb: '7C3AED' } } } }
+                                    ]);
+                                    wsData.push([
+                                        null, null, null, null,
+                                        { v: pendingFieldData.grandTotal, t: 'n', s: { font: { bold: true, sz: 13 }, numFmt: '#,##0', alignment: { horizontal: 'right' }, border: { top: { style: 'thin' } } } }
+                                    ]);
+                                    const ws = XLSX.utils.aoa_to_sheet(wsData);
+                                    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }];
+                                    ws['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 20 }];
+                                    XLSX.utils.book_append_sheet(wb, ws, 'Pending From Field');
+                                    XLSX.writeFile(wb, 'Pending_From_Field_Breakdown.xlsx');
+                                }} icon={Download} variant="primary">Export to Excel</Button>
+                            </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
-
-                        {/* Left Column */}
-                        <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
-                            <h4 style={{ marginBottom: '12px', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <ArrowDownLeft size={16} /> {labels.left}
-                            </h4>
-                            <div style={{ maxHeight: '400px', overflowY: 'auto' }}>
-                                <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
-                                    <thead>
-                                        <tr style={{ borderBottom: '1px solid #eee' }}>
-                                            <th style={{ textAlign: 'left', padding: '8px' }}>Date</th>
-                                            <th style={{ textAlign: 'left', padding: '8px' }}>Name/Source</th>
-                                            <th style={{ textAlign: 'right', padding: '8px' }}>Amount</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {leftList.map((item, idx) => (
-                                            <tr key={idx} style={{ borderBottom: '1px solid #f9f9f9' }}>
-                                                <td style={{ padding: '8px' }}>{toDisplayDate(item.date)}</td>
-                                                <td style={{ padding: '8px', color: '#666' }}>{item.source || item.member}</td>
-                                                <td style={{ padding: '8px', textAlign: 'right', fontWeight: '500' }}>{formatCurrency(parseAmount(item.amount))}</td>
+                            {/* Section 1: Members with Pending Claims */}
+                            <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
+                                <h4 style={{ marginBottom: '16px', color: 'var(--color-warning)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <AlertCircle size={16} /> Members with Pending Claims
+                                </h4>
+                                <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
+                                    <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
+                                        <thead>
+                                            <tr style={{ borderBottom: '2px solid #eee', backgroundColor: 'rgba(0,0,0,0.02)' }}>
+                                                <th style={{ textAlign: 'left', padding: '12px 8px', fontWeight: '600' }}>Member</th>
+                                                <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Advance Given</th>
+                                                <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Claims Received</th>
+                                                <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Pending</th>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                                        </thead>
+                                        <tbody>
+                                            {pendingFieldData.pending.map((member, idx) => (
+                                                <tr key={idx} style={{ borderBottom: '1px solid #f5f5f5' }}>
+                                                    <td style={{ padding: '12px 8px', fontWeight: '500' }}>{member.name}</td>
+                                                    <td style={{ padding: '12px 8px', textAlign: 'right', color: 'var(--color-primary)' }}>{formatCurrency(member.advance)}</td>
+                                                    <td style={{ padding: '12px 8px', textAlign: 'right', color: 'var(--color-success)' }}>{formatCurrency(member.claims)}</td>
+                                                    <td style={{
+                                                        padding: '12px 8px', textAlign: 'right', fontWeight: '700',
+                                                        color: 'var(--color-danger)',
+                                                        backgroundColor: 'rgba(239, 68, 68, 0.05)',
+                                                        borderRadius: '4px'
+                                                    }}>{formatCurrency(member.pending)}</td>
+                                                </tr>
+                                            ))}
+                                            {pendingFieldData.pending.length === 0 && (
+                                                <tr><td colSpan={4} style={{ padding: '24px', textAlign: 'center', color: '#999' }}>No pending claims found.</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '14px' }}>
+                                    <span>Total Pending</span>
+                                    <span style={{ color: 'var(--color-danger)' }}>{formatCurrency(pendingFieldData.totalPending)}</span>
+                                </div>
                             </div>
-                            <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
-                                <span>Total</span>
-                                <span>{formatCurrency(leftList.reduce((sum, i) => sum + parseAmount(i.amount), 0))}</span>
+
+                            {/* Section 2: Members with Exceed Claims */}
+                            {pendingFieldData.exceed.length > 0 && (
+                                <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid rgba(124, 58, 237, 0.2)' }}>
+                                    <h4 style={{ marginBottom: '16px', color: '#7C3AED', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <ArrowUpRight size={16} /> Members with Exceed Claims
+                                    </h4>
+                                    <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
+                                        <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
+                                            <thead>
+                                                <tr style={{ borderBottom: '2px solid #eee', backgroundColor: 'rgba(124, 58, 237, 0.03)' }}>
+                                                    <th style={{ textAlign: 'left', padding: '12px 8px', fontWeight: '600' }}>Member</th>
+                                                    <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Advance Given</th>
+                                                    <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Claims Received</th>
+                                                    <th style={{ textAlign: 'right', padding: '12px 8px', fontWeight: '600' }}>Exceed Claim</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {pendingFieldData.exceed.map((member, idx) => (
+                                                    <tr key={idx} style={{ borderBottom: '1px solid #f5f5f5' }}>
+                                                        <td style={{ padding: '12px 8px', fontWeight: '500' }}>{member.name}</td>
+                                                        <td style={{ padding: '12px 8px', textAlign: 'right', color: 'var(--color-primary)' }}>{formatCurrency(member.advance)}</td>
+                                                        <td style={{ padding: '12px 8px', textAlign: 'right', color: 'var(--color-success)' }}>{formatCurrency(member.claims)}</td>
+                                                        <td style={{
+                                                            padding: '12px 8px', textAlign: 'right', fontWeight: '700',
+                                                            color: '#7C3AED',
+                                                            backgroundColor: 'rgba(124, 58, 237, 0.05)',
+                                                            borderRadius: '4px'
+                                                        }}>{formatCurrency(-member.exceed)}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '14px' }}>
+                                        <span>Total Exceed Claim</span>
+                                        <span style={{ color: '#7C3AED' }}>{formatCurrency(-pendingFieldData.totalExceed)}</span>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Grand Total */}
+                            <div style={{
+                                backgroundColor: 'rgba(0,0,0,0.03)', padding: '16px', borderRadius: '12px',
+                                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                fontWeight: 'bold', fontSize: '16px', border: '2px solid #eee'
+                            }}>
+                                <span>Grand Total</span>
+                                <span style={{ color: pendingFieldData.grandTotal >= 0 ? 'var(--color-danger)' : '#7C3AED' }}>
+                                    {formatCurrency(pendingFieldData.grandTotal)}
+                                </span>
                             </div>
                         </div>
-
-                        {/* Right Column */}
-                        <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
-                            <h4 style={{ marginBottom: '12px', color: 'var(--color-warning)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <ArrowUpRight size={16} /> {labels.right}
-                            </h4>
-                            <div style={{ maxHeight: '400px', overflowY: 'auto' }}>
-                                <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
-                                    <thead>
-                                        <tr style={{ borderBottom: '1px solid #eee' }}>
-                                            <th style={{ textAlign: 'left', padding: '8px' }}>Date</th>
-                                            <th style={{ textAlign: 'left', padding: '8px' }}>Member</th>
-                                            <th style={{ textAlign: 'left', padding: '8px' }}>Details</th>
-                                            <th style={{ textAlign: 'right', padding: '8px' }}>Amount</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {rightList.map((item, idx) => (
-                                            <tr key={idx} style={{ borderBottom: '1px solid #f9f9f9' }}>
-                                                {/* Use submittedDate for Settled Claims view, otherwise regular date */}
-                                                <td style={{ padding: '8px' }}>{toDisplayDate((activeModal === 'pmBalance' || activeModal === 'claimsInHand') ? (item.submittedDate || item.date) : item.date)}</td>
-                                                <td style={{ padding: '8px', color: '#666' }}>{item.member}</td>
-                                                <td style={{ padding: '8px', color: '#999', fontSize: '12px' }}>{item.details || '-'}</td>
-                                                <td style={{ padding: '8px', textAlign: 'right', fontWeight: '500' }}>{formatCurrency(parseAmount(item.amount))}</td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                    ) : (
+                        /* Other modals: Original two-column layout */
+                        <>
+                            {/* Filters & Actions */}
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', flexWrap: 'wrap', gap: '12px' }}>
+                                <div style={{ display: 'flex', gap: '12px' }}>
+                                    <Input
+                                        label="Start Date"
+                                        type="date"
+                                        value={dateRange.start}
+                                        onChange={e => setDateRange({ ...dateRange, start: e.target.value })}
+                                    />
+                                    <Input
+                                        label="End Date"
+                                        type="date"
+                                        value={dateRange.end}
+                                        onChange={e => setDateRange({ ...dateRange, end: e.target.value })}
+                                    />
+                                </div>
+                                <Button onClick={handleExport} icon={Download} variant="primary">Export to Excel</Button>
                             </div>
-                            <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
-                                <span>Total</span>
-                                <span>{formatCurrency(rightList.reduce((sum, i) => sum + parseAmount(i.amount), 0))}</span>
-                            </div>
-                        </div>
 
-                    </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: labels.right ? '1fr 1fr' : '1fr', gap: '24px' }}>
+
+                                {/* Left Column */}
+                                <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
+                                    <h4 style={{ marginBottom: '12px', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <ArrowDownLeft size={16} /> {labels.left}
+                                    </h4>
+                                    <div style={{ maxHeight: '400px', overflowY: 'auto' }}>
+                                        <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
+                                            <thead>
+                                                <tr style={{ borderBottom: '1px solid #eee' }}>
+                                                    <th style={{ textAlign: 'left', padding: '8px' }}>Date</th>
+                                                    <th style={{ textAlign: 'left', padding: '8px' }}>Name/Source</th>
+                                                    <th style={{ textAlign: 'right', padding: '8px' }}>Amount</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {leftList.map((item, idx) => (
+                                                    <tr key={idx} style={{ borderBottom: '1px solid #f9f9f9' }}>
+                                                        <td style={{ padding: '8px' }}>{toDisplayDate(item.date)}</td>
+                                                        <td style={{ padding: '8px', color: '#666' }}>{item.source || item.member}</td>
+                                                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: '500' }}>{formatCurrency(parseAmount(item.amount))}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                                        <span>Total</span>
+                                        <span>{formatCurrency(leftList.reduce((sum, i) => sum + parseAmount(i.amount), 0))}</span>
+                                    </div>
+                                </div>
+
+                                {/* Right Column */}
+                                {labels.right && (
+                                    <div style={{ backgroundColor: 'var(--glass-bg)', padding: '16px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
+                                        <h4 style={{ marginBottom: '12px', color: 'var(--color-warning)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <ArrowUpRight size={16} /> {labels.right}
+                                        </h4>
+                                        <div style={{ maxHeight: '400px', overflowY: 'auto' }}>
+                                            <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
+                                                <thead>
+                                                    <tr style={{ borderBottom: '1px solid #eee' }}>
+                                                        <th style={{ textAlign: 'left', padding: '8px' }}>Date</th>
+                                                        <th style={{ textAlign: 'left', padding: '8px' }}>Member</th>
+                                                        <th style={{ textAlign: 'left', padding: '8px' }}>Details</th>
+                                                        <th style={{ textAlign: 'right', padding: '8px' }}>Amount</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {rightList.map((item, idx) => (
+                                                        <tr key={idx} style={{ borderBottom: '1px solid #f9f9f9' }}>
+                                                            <td style={{ padding: '8px' }}>{toDisplayDate((activeModal === 'pmBalance' || activeModal === 'claimsInHand') ? (item.submittedDate || item.date) : item.date)}</td>
+                                                            <td style={{ padding: '8px', color: '#666' }}>{item.member}</td>
+                                                            <td style={{ padding: '8px', color: '#999', fontSize: '12px' }}>{item.details || '-'}</td>
+                                                            <td style={{ padding: '8px', textAlign: 'right', fontWeight: '500' }}>{formatCurrency(parseAmount(item.amount))}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '2px solid #eee', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                                            <span>Total</span>
+                                            <span>{formatCurrency(rightList.reduce((sum, i) => sum + parseAmount(i.amount), 0))}</span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </>
+                    )}
                 </div>
             </Modal>
         </div>

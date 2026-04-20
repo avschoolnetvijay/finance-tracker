@@ -13,6 +13,7 @@ const AdvancesReceived = () => {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [loading, setLoading] = useState(false);
     const [editingId, setEditingId] = useState(null);
+    const [itemToDelete, setItemToDelete] = useState(null);
 
     // Form State
     const [formData, setFormData] = useState({
@@ -72,7 +73,7 @@ const AdvancesReceived = () => {
     };
 
     const handleEdit = (row) => {
-        const isCustomMode = !['AC Pay', 'PhonePe', 'Cash'].includes(row.mode);
+        const isCustomMode = !['AC Pay', 'PhonePe', 'Cash', 'Super Money'].includes(row.mode);
         const isCustomSource = !['Arijit Sir'].includes(row.source);
 
         setEditingId(row.id);
@@ -87,14 +88,21 @@ const AdvancesReceived = () => {
         setIsModalOpen(true);
     };
 
-    const handleDelete = async (row) => {
-        if (!window.confirm(`Are you sure you want to delete the advance of ₹${row.amount} from ${row.source}?`)) return;
+    const handleDelete = (row) => {
+        setItemToDelete(row);
+    };
 
+    const executeDelete = async () => {
+        if (!itemToDelete) return;
+        setLoading(true);
         try {
-            await sheetsService.deleteAdvanceReceived(row.id);
+            await sheetsService.deleteAdvanceReceived(itemToDelete.id);
+            setItemToDelete(null);
             loadData();
         } catch (error) {
             alert(error.message);
+        } finally {
+            setLoading(false);
         }
     };
 
@@ -207,6 +215,7 @@ const AdvancesReceived = () => {
                             { value: 'AC Pay', label: 'AC Pay' },
                             { value: 'PhonePe', label: 'PhonePe' },
                             { value: 'Cash', label: 'Cash' },
+                            { value: 'Super Money', label: 'Super Money' },
                             { value: 'Other', label: 'Other (Type Mode)' }
                         ]}
                     />
@@ -221,6 +230,26 @@ const AdvancesReceived = () => {
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
                         <Button variant="secondary" onClick={() => setIsModalOpen(false)}>Cancel</Button>
                         <Button onClick={handleSubmit}>{loading ? 'Saving...' : (editingId ? 'Update Record' : 'Save Record')}</Button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Confirm Delete Modal */}
+            <Modal isOpen={!!itemToDelete} onClose={() => setItemToDelete(null)} title="Confirm Deletion">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <p style={{ color: 'var(--text-main)' }}>
+                        Are you sure you want to delete this record? <br/>
+                        <span style={{ fontWeight: '500' }}>Amount: ₹{itemToDelete?.amount} | From: {itemToDelete?.source}</span>
+                    </p>
+                    <p style={{ fontSize: '12px', color: 'var(--color-danger)' }}>This action cannot be undone.</p>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+                        <Button variant="secondary" onClick={() => setItemToDelete(null)}>No</Button>
+                        <Button 
+                            onClick={executeDelete} 
+                            style={{ backgroundColor: 'var(--color-danger)', color: 'white', border: 'none' }}
+                        >
+                            {loading ? 'Deleting...' : 'Yes, Delete'}
+                        </Button>
                     </div>
                 </div>
             </Modal>

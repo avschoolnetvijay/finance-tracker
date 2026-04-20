@@ -19,6 +19,8 @@ const Team = () => {
 
     useEffect(() => {
         loadData();
+        window.addEventListener('claims_sheet_change', loadData);
+        return () => window.removeEventListener('claims_sheet_change', loadData);
     }, []);
 
     const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val);
