@@ -7,7 +7,7 @@ import { Download, Printer, FileSpreadsheet, ArrowRight } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
 
 const Reports = () => {
-    const [metrics, setMetrics] = useState(null);
+    const [loading, setLoading] = useState(true);
     const [allData, setAllData] = useState({ received: [], distributed: [], claims: [], members: [] });
 
     const parseAmount = (val) => {
@@ -19,6 +19,7 @@ const Reports = () => {
 
     // Date Filter State
     const [dateRange, setDateRange] = useState({ start: '', end: '' });
+    const [appliedDateRange, setAppliedDateRange] = useState({ start: '', end: '' });
     const [selectedMember, setSelectedMember] = useState('');
 
     // Modal State
@@ -34,6 +35,7 @@ const Reports = () => {
     }, []);
 
     const loadData = async () => {
+        setLoading(true);
         const [received, distributed, claims, members] = await Promise.all([
             sheetsService.getAdvancesReceived(),
             sheetsService.getAdvancesDistributed(),
@@ -41,14 +43,8 @@ const Reports = () => {
             sheetsService.getTeamMembers()
         ]);
 
-        const totalReceived = received.reduce((sum, item) => sum + parseAmount(item.amount), 0);
-        const totalDistributed = distributed.reduce((sum, item) => sum + parseAmount(item.amount), 0);
-        const totalClaims = claims.reduce((sum, item) => sum + parseAmount(item.amount), 0);
-        const claimsSubmitted = claims.filter(c => c.submittedToPm).reduce((sum, item) => sum + parseAmount(item.amount), 0);
-        const inHand = totalReceived - totalDistributed;
-
-        setMetrics({ totalReceived, totalDistributed, totalClaims, claimsSubmitted, inHand });
         setAllData({ received, distributed, claims, members });
+        setLoading(false);
     };
 
     // Helper: Format Date
@@ -68,7 +64,7 @@ const Reports = () => {
         if (type === 'received') {
             fileName = 'Advances_Received';
             headers = ['Date', 'Received From', 'Amount', 'Mode'];
-            exportData = allData.received.map(item => ({
+            exportData = filteredReceived.map(item => ({
                 Date: formatDate(item.date),
                 'Received From': item.source,
                 Amount: `₹ ${item.amount}`,
@@ -77,23 +73,89 @@ const Reports = () => {
         } else if (type === 'distributed') {
             fileName = 'Advances_Distributed';
             headers = ['Date', 'Member', 'Amount', 'Purpose'];
-            exportData = allData.distributed.map(item => ({
+            exportData = filteredDistributed.map(item => ({
                 Date: formatDate(item.date),
                 Member: item.member,
                 Amount: `₹ ${item.amount}`,
                 Purpose: item.purpose
             }));
         } else if (type === 'claims') {
-            fileName = 'Claims_Register';
-            headers = ['Date', 'Member', 'Project', 'Amount', 'Details', 'Status'];
-            exportData = allData.claims.map(item => ({
-                Date: formatDate(item.date),
-                Member: item.member,
-                Project: item.projectName || '-',
-                Amount: `₹ ${item.amount}`,
-                Details: item.details,
-                Status: item.submittedToPm ? 'Settled' : 'Pending'
-            }));
+            const fileName = 'Claims_Register';
+            const totalAmount = filteredClaims.reduce((sum, item) => sum + parseAmount(item.amount), 0);
+            
+            const aoaData = [];
+            aoaData.push(['CLAIM SUMMARY', '', '', '', '', '', '']);
+            const claimsHeaders = ['Date', 'Details', 'Member', 'Project', 'Amount', 'Status', 'Claim Settlement Date'];
+            aoaData.push(claimsHeaders);
+            
+            filteredClaims.forEach(item => {
+                aoaData.push([
+                    formatDate(item.date),
+                    item.details || '',
+                    item.member || '',
+                    item.projectName || '-',
+                    parseAmount(item.amount),
+                    item.submittedToPm ? 'Settled' : 'Pending',
+                    item.submittedToPm ? formatDate(item.date) : ''
+                ]);
+            });
+            
+            aoaData.push(['', '', '', 'Total', totalAmount, '', '']);
+            
+            const ws = XLSX.utils.aoa_to_sheet(aoaData);
+            ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
+            
+            const range = XLSX.utils.decode_range(ws['!ref']);
+            for (let R = range.s.r; R <= range.e.r; ++R) {
+                for (let C = range.s.c; C <= range.e.c; ++C) {
+                    const address = XLSX.utils.encode_cell({ r: R, c: C });
+                    if (!ws[address]) continue;
+                    
+                    const style = {
+                        font: { name: "Calibri", sz: 11, color: { rgb: "000000" } },
+                        border: {
+                            top: { style: "thin", color: { rgb: "000000" } },
+                            bottom: { style: "thin", color: { rgb: "000000" } },
+                            left: { style: "thin", color: { rgb: "000000" } },
+                            right: { style: "thin", color: { rgb: "000000" } }
+                        },
+                        alignment: { vertical: "center", wrapText: true }
+                    };
+                    
+                    if (R === 0) {
+                        style.font = { name: "Calibri", sz: 16, bold: true };
+                        style.alignment.horizontal = "center";
+                        style.border = {}; // Remove borders for Title
+                    }
+                    else if (R === 1) {
+                        style.fill = { fgColor: { rgb: "4F81BD" } };
+                        style.font = { name: "Calibri", sz: 12, bold: true, color: { rgb: "FFFFFF" } };
+                        style.alignment.horizontal = "center";
+                    }
+                    else {
+                        if (ws[address].t === 'n' && C === 4) {
+                            style.numFmt = '"₹"#,##0';
+                            style.alignment.horizontal = "right";
+                        }
+                        if (R === range.e.r) {
+                            if (C === 3 || C === 4) style.font.bold = true;
+                            if (C === 3) style.alignment.horizontal = "right";
+                            if (C !== 3 && C !== 4) style.border = {}; // No border for empty total row cells
+                        }
+                    }
+                    ws[address].s = style;
+                }
+            }
+            
+            ws['!cols'] = [
+                { wch: 15 }, { wch: 50 }, { wch: 15 }, { wch: 15 }, 
+                { wch: 12 }, { wch: 10 }, { wch: 22 }
+            ];
+            
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Report");
+            XLSX.writeFile(wb, `${fileName}.xlsx`);
+            return;
         }
 
         // Create Worksheet
@@ -144,15 +206,27 @@ const Reports = () => {
 
 
     const filterByDate = (data) => {
-        if (!dateRange.start && !dateRange.end) return data;
-        const start = dateRange.start ? new Date(dateRange.start) : new Date('2000-01-01');
-        const end = dateRange.end ? new Date(dateRange.end) : new Date('2100-01-01');
+        if (!appliedDateRange.start && !appliedDateRange.end) return data;
+        const start = appliedDateRange.start ? new Date(appliedDateRange.start) : new Date('2000-01-01');
+        const end = appliedDateRange.end ? new Date(appliedDateRange.end) : new Date('2100-01-01');
 
         return data.filter(item => {
             const itemDate = new Date(item.date);
             return itemDate >= start && itemDate <= end;
         });
     };
+
+    const filteredReceived = filterByDate(allData.received);
+    const filteredDistributed = filterByDate(allData.distributed);
+    const filteredClaims = filterByDate(allData.claims);
+
+    const metrics = {
+        totalReceived: filteredReceived.reduce((sum, item) => sum + parseAmount(item.amount), 0),
+        totalDistributed: filteredDistributed.reduce((sum, item) => sum + parseAmount(item.amount), 0),
+        totalClaims: filteredClaims.reduce((sum, item) => sum + parseAmount(item.amount), 0),
+        claimsSubmitted: filteredClaims.filter(c => c.submittedToPm).reduce((sum, item) => sum + parseAmount(item.amount), 0),
+    };
+    metrics.inHand = metrics.totalReceived - metrics.totalDistributed;
 
     const handleMasterExport = () => {
         const wb = XLSX.utils.book_new();
@@ -295,7 +369,7 @@ const Reports = () => {
 
         const summaryData = [
             ['Summary Report', selectedMember],
-            ['Period', `${dateRange.start ? formatDate(dateRange.start) : 'Start'} to ${dateRange.end ? formatDate(dateRange.end) : 'End'}`],
+            ['Period', `${appliedDateRange.start ? formatDate(appliedDateRange.start) : 'Start'} to ${appliedDateRange.end ? formatDate(appliedDateRange.end) : 'End'}`],
             ['', ''],
             ['Total Advances Taken', totalTaken],
             ['Total Claims Settled', totalSettled],
@@ -427,7 +501,7 @@ const Reports = () => {
         if (type === 'received') {
             setModalConfig({
                 title: 'Advances Received Details',
-                data: allData.received,
+                data: filteredReceived,
                 columns: [
                     { header: 'Date', accessor: 'date', render: (row) => formatDate(row.date) },
                     { header: 'Received From', accessor: 'source' },
@@ -438,7 +512,7 @@ const Reports = () => {
         } else if (type === 'distributed') {
             setModalConfig({
                 title: 'Advances Distributed Details',
-                data: allData.distributed,
+                data: filteredDistributed,
                 columns: [
                     { header: 'Date', accessor: 'date', render: (row) => formatDate(row.date) },
                     { header: 'Member', accessor: 'member' },
@@ -449,7 +523,7 @@ const Reports = () => {
         } else if (type === 'settled') {
             setModalConfig({
                 title: 'Settled Claims Details',
-                data: allData.claims.filter(c => c.submittedToPm),
+                data: filteredClaims.filter(c => c.submittedToPm),
                 columns: [
                     { header: 'Date', accessor: 'date', render: (row) => formatDate(row.date) },
                     { header: 'Member', accessor: 'member' },
@@ -462,7 +536,7 @@ const Reports = () => {
         setActiveModal(type);
     };
 
-    if (!metrics) return <div>Loading...</div>;
+    if (loading) return <div style={{ padding: '24px', textAlign: 'center' }}>Loading reports data...</div>;
 
     const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val);
 
@@ -546,6 +620,10 @@ const Reports = () => {
                         onChange={e => setDateRange({ ...dateRange, end: e.target.value })}
                         style={{ padding: '6px', borderRadius: '6px', border: '1px solid #ddd', fontSize: '14px' }}
                     />
+                </div>
+                <div style={{ display: 'flex', gap: '8px', marginLeft: 'auto' }}>
+                    <Button onClick={() => setAppliedDateRange(dateRange)}>Apply Filter</Button>
+                    <Button onClick={() => { setDateRange({ start: '', end: '' }); setAppliedDateRange({ start: '', end: '' }); }} variant="secondary">Clear</Button>
                 </div>
             </div>
 
