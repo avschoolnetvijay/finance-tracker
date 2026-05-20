@@ -20,6 +20,7 @@ const getStoredClaimsSheet = () => {
 const SHEETS = {
     RECEIVED: 'Advances_Received',
     DISTRIBUTED: 'Advances_Distributed',
+    DISTRIBUTED_VIJAY: 'Advances_Distributed_Vijay',
     CLAIMS: getStoredClaimsSheet(),
     MEMBERS: 'Team_Members'
 };
@@ -245,16 +246,31 @@ class GoogleSheetsService {
     async getAdvancesDistributed() {
         if (this.useMock) return Promise.resolve(MOCK_DATA.advancesDistributed);
 
-        const rows = await this.getValues(`${SHEETS.DISTRIBUTED}!A2:Z`);
-        return rows.map((row, index) => ({
-            id: row[UUID_COLUMNS.DISTRIBUTED] || `idx_${index}`,
-            _rowIndex: index,
-            date: toISODate(parseSheetDate(row[0])) || row[0],
-            member: row[1] || '',
-            amount: row[2] || '',
-            purpose: row[3] || '',
-            mode: row[4] || ''
-        }));
+        const mapRows = (rows, sheetName) => {
+            return rows.map((row, index) => ({
+                id: row[UUID_COLUMNS.DISTRIBUTED] || `idx_${sheetName}_${index}`,
+                _rowIndex: index,
+                _sheetName: sheetName,
+                date: toISODate(parseSheetDate(row[0])) || row[0],
+                member: row[1] || '',
+                amount: row[2] || '',
+                purpose: row[3] || '',
+                mode: row[4] || ''
+            }));
+        };
+
+        if (SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT) {
+            const [rows1, rows2] = await Promise.all([
+                this.getValues(`${SHEETS.DISTRIBUTED}!A2:Z`),
+                this.getValues(`${SHEETS.DISTRIBUTED_VIJAY}!A2:Z`)
+            ]);
+            const data1 = mapRows(rows1, SHEETS.DISTRIBUTED);
+            const data2 = mapRows(rows2, SHEETS.DISTRIBUTED_VIJAY);
+            return [...data1, ...data2];
+        } else {
+            const rows = await this.getValues(`${SHEETS.DISTRIBUTED_VIJAY}!A2:Z`);
+            return mapRows(rows, SHEETS.DISTRIBUTED_VIJAY);
+        }
     }
 
     async addAdvanceDistributed(data) {
@@ -268,7 +284,8 @@ class GoogleSheetsService {
             data.mode || '',
             uuid
         ];
-        await this.appendRow(`${SHEETS.DISTRIBUTED}!A:A`, row);
+        const targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+        await this.appendRow(`${targetSheet}!A:A`, row);
     }
 
     // --- Claims ---
@@ -415,13 +432,33 @@ class GoogleSheetsService {
         if (this.useMock) return;
 
         let rowNumber;
+        let targetSheet = SHEETS.DISTRIBUTED;
+
         if (typeof id === 'string' && !id.startsWith('idx_')) {
             rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED, id, UUID_COLUMNS.DISTRIBUTED);
+            if (!rowNumber) {
+                rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED_VIJAY, id, UUID_COLUMNS.DISTRIBUTED);
+                if (rowNumber) targetSheet = SHEETS.DISTRIBUTED_VIJAY;
+            }
         }
 
         if (!rowNumber) {
-            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
-            rowNumber = idx + 2;
+            if (typeof id === 'string' && id.startsWith(`idx_${SHEETS.DISTRIBUTED_VIJAY}_`)) {
+                const idx = parseInt(id.replace(`idx_${SHEETS.DISTRIBUTED_VIJAY}_`, ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.DISTRIBUTED_VIJAY;
+            } else if (typeof id === 'string' && id.startsWith(`idx_${SHEETS.DISTRIBUTED}_`)) {
+                const idx = parseInt(id.replace(`idx_${SHEETS.DISTRIBUTED}_`, ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.DISTRIBUTED;
+            } else if (typeof id === 'string' && id.startsWith('idx_')) {
+                const idx = parseInt(id.replace('idx_', ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+            } else {
+                rowNumber = id + 2;
+                targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+            }
         }
 
         const row = [
@@ -432,7 +469,7 @@ class GoogleSheetsService {
             data.mode || ''
         ];
 
-        const range = `${SHEETS.DISTRIBUTED}!A${rowNumber}:E${rowNumber}`;
+        const range = `${targetSheet}!A${rowNumber}:E${rowNumber}`;
         try {
             await this._updateRow(range, row);
         } catch (error) {
@@ -494,17 +531,37 @@ class GoogleSheetsService {
         if (this.useMock) return;
 
         let rowNumber;
+        let targetSheet = SHEETS.DISTRIBUTED;
+
         if (typeof id === 'string' && !id.startsWith('idx_')) {
             rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED, id, UUID_COLUMNS.DISTRIBUTED);
+            if (!rowNumber) {
+                rowNumber = await this._findRowByUUID(SHEETS.DISTRIBUTED_VIJAY, id, UUID_COLUMNS.DISTRIBUTED);
+                if (rowNumber) targetSheet = SHEETS.DISTRIBUTED_VIJAY;
+            }
         }
 
         if (!rowNumber) {
-            const idx = typeof id === 'string' && id.startsWith('idx_') ? parseInt(id.replace('idx_', ''), 10) : id;
-            rowNumber = idx + 2;
+            if (typeof id === 'string' && id.startsWith(`idx_${SHEETS.DISTRIBUTED_VIJAY}_`)) {
+                const idx = parseInt(id.replace(`idx_${SHEETS.DISTRIBUTED_VIJAY}_`, ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.DISTRIBUTED_VIJAY;
+            } else if (typeof id === 'string' && id.startsWith(`idx_${SHEETS.DISTRIBUTED}_`)) {
+                const idx = parseInt(id.replace(`idx_${SHEETS.DISTRIBUTED}_`, ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.DISTRIBUTED;
+            } else if (typeof id === 'string' && id.startsWith('idx_')) {
+                const idx = parseInt(id.replace('idx_', ''), 10);
+                rowNumber = idx + 2;
+                targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+            } else {
+                rowNumber = id + 2;
+                targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+            }
         }
 
         const rowIndex = rowNumber - 1;
-        await this._deleteRow(SHEETS.DISTRIBUTED, rowIndex);
+        await this._deleteRow(targetSheet, rowIndex);
     }
 
     // --- Claims Sheet Toggle ---
