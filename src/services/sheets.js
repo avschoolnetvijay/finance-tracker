@@ -268,8 +268,8 @@ class GoogleSheetsService {
             const data2 = mapRows(rows2, SHEETS.DISTRIBUTED_VIJAY);
             return [...data1, ...data2];
         } else {
-            const rows = await this.getValues(`${SHEETS.DISTRIBUTED_VIJAY}!A2:Z`);
-            return mapRows(rows, SHEETS.DISTRIBUTED_VIJAY);
+            const rows = await this.getValues(`${SHEETS.DISTRIBUTED}!A2:Z`);
+            return mapRows(rows, SHEETS.DISTRIBUTED);
         }
     }
 
@@ -284,7 +284,7 @@ class GoogleSheetsService {
             data.mode || '',
             uuid
         ];
-        const targetSheet = SHEETS.CLAIMS === CLAIMS_SHEETS.DEFAULT ? SHEETS.DISTRIBUTED : SHEETS.DISTRIBUTED_VIJAY;
+        const targetSheet = SHEETS.DISTRIBUTED;
         await this.appendRow(`${targetSheet}!A:A`, row);
     }
 
